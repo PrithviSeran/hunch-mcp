@@ -76,6 +76,11 @@ _ROW_ROLES = {"row", "treeitem", "listitem"}
 # Modals/toasts — always surface so an agent never misses a confirmation dialog that's
 # blocking its action (e.g. Gmail's "Confirm bulk action" alertdialog behind a delete).
 _CONTAINER = {"dialog", "alertdialog", "alert"}
+# Live regions (status messages, logs) and named lists: surfaced only when they carry a
+# name or text, so an agent can read a "Saved" toast or tell which list ("Done") holds
+# an item. Live regions rarely get a computed name, so their text is used instead.
+_LIVE = {"status", "log", "alert"}
+_NAMED_CONTAINER = {"status", "log", "list"}
 
 
 # Persistent, DEDICATED Hunch profile: the user logs into it once, and CDP reuses it
@@ -619,9 +624,26 @@ class CDPSession:
         rl = role.lower()
         if rl in _INTERACTIVE or rl in _CONTAINER:
             return True
-        if rl in _CONTENT and (name or val):
+        if (rl in _CONTENT or rl in _NAMED_CONTAINER) and (name or val):
             return True
         return False
+
+    @staticmethod
+    def _text(n, by_id, limit=90):
+        """Visible text under n (its StaticText descendants), joined and capped."""
+        out, stack, size = [], list(reversed(n.get("childIds", []))), 0
+        while stack and size < limit:
+            c = by_id.get(stack.pop())
+            if c is None or c.get("ignored"):
+                continue
+            if ((c.get("role", {}) or {}).get("value", "") or "").lower() == "statictext":
+                t = CDPSession._name(c).strip()
+                if t:
+                    out.append(t)
+                    size += len(t) + 1
+                continue
+            stack.extend(reversed(c.get("childIds", [])))
+        return " ".join(out)
 
     def _walk(self, n, by_id, depth, lines, compact, budget):
         role = (n.get("role", {}) or {}).get("value", "") or ""
@@ -629,6 +651,8 @@ class CDPSession:
         val = self._val(n)
         ignored = n.get("ignored")
         backend = n.get("backendDOMNodeId")
+        if not name and not ignored and role.lower() in _LIVE:
+            name = self._text(n, by_id)
 
         emit = (not compact) or (not ignored and backend is not None and self._interesting(role, name, val))
         child_depth = depth
